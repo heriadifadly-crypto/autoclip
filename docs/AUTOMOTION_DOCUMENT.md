@@ -1,0 +1,160 @@
+# MotionDocument prototype
+
+Independent experiment. No new default, Labs toggle, export hook or file migration.
+The current v11 post-packaging path remains in place. This module does not replace
+the editorial recipes in #1101 or require that branch.
+
+## Integration contract
+
+1. After selecting Studio scenes, call `plan_studio_motion(scenes, packaging.cues, style=style, reserved=windows)`.
+   Pass the matching checkout's validated StyleDocument. The adapter reuses the frame-aligned
+   Studio timeline. It omits partial source cues and maps repeats into separate output intervals.
+   Reservations are half-open clip milliseconds supplied by the caller.
+2. Keep the returned clip cues with the draft. Persist the plan with
+   `model_dump_json()` and reopen via `MotionDocument.model_validate_json(...)`.
+   Replan after a recut, cue change or new style selection. The cue digest detects changed
+   cue inputs on compile. Reusing stale cue arrays cannot detect a changed draft.
+3. The editable document stores timings, reference indices, enabled state, cuts, reservations
+   and a validated accent. It does not accept caller-written graphic markup or counter values.
+   Declaration order follows the timeline. A visible event must start in its source cue.
+   At most one graphic owns the stage at a time. Explicit overlapping edits fail validation.
+4. `compile_motion(doc, cues)` reconstructs v11 beats from the source. `render_motion_html`
+   takes the local bundled GSAP URI, an existing StyleKit and a target aspect. It emits only
+   a transparent graphic layer. No approved events returns None. Studio owns dialogue captions.
+   Do not run both the old automatic planner and this one on the same export.
+
+## Draft-bound Studio adapter
+
+Use the opt-in adapter for preview and export. The low-level API above only binds
+cues. This adapter also checks the source revision, the full Studio draft including
+crop tracks, the selected style and kit, and the effective schedule.
+
+```python
+from backend.services.studio.automotion.studio_motion import (
+    StudioMotionPlan, prepare_motion, compile_plan,
+)
+
+context = dict(source_revision=media_revision, style=style, kit=kit,
+               fill=resolved_fill, reserved=other_clip_windows, questions=True)
+saved = prepare_motion(draft, **context).model_dump_json()
+plan = StudioMotionPlan.model_validate_json(saved)
+layer = compile_plan(plan, draft, **context)
+```
+
+- The caller supplies a stable media revision and a resolved portrait or landscape
+  draft. Refresh context from current inputs before compiling a saved plan. Only
+  timing and enabled state are editable. Replan on a revision mismatch.
+- Supply the final HTML fill when available. The adapter can derive a default
+  v2 fill. It reserves glosses and number holds in output frames, and conservatively
+  reserves speaker plates and enabled tags using Studio's source-time mapping.
+  Other graphics still require explicit clip windows.
+- Pass the same layer HTML to preview and export. Seek via `window.seekTo(seconds)`
+  for preview and use `render_html_to_alpha_mov` with the layer's width, height
+  and duration in seconds for capture. Empty plans yield no HTML. Keep generated
+  HTML local since it references bundled GSAP. Persist the plan only.
+- Whole percentages and marked phrases take priority. The optional question pass
+  selects at most one short question only when those yielded no events. It groups
+  up to three adjacent subtitle pages within one scene and respects speaker labels
+  when present. Each page enters on its own timestamp. Approximation and comparison
+  guards are lexical and cannot resolve arbitrary context across pages.
+
+## Limits
+
+This remains a Python experiment. Studio UI, draft storage and the normal export
+route do not invoke it. Missing speaker labels, incomplete sentences, face clearance,
+caption collisions and arbitrary native graphics still require review. No general
+chart synthesis or speaker recognition is implemented here. Only the accent is
+inherited from the cloned style.
+
+Run `python -m pytest -q backend/tests/test_motion_document.py backend/tests/test_studio_motion.py`
+for timeline, evidence, revision, reservation and replay checks.
+
+## Graphic and camera experiment
+
+Run from the checkout root with a local, constant-frame-rate edit, its matching
+Studio draft, a validated StyleDocument and a new output directory.
+
+```sh
+python -m scripts.preview_direction plate.mp4 draft.json style-source.json review
+```
+
+The input video must already match the edit timeline and canvas. Apply this pass
+before the normal caption layer. It is an alternative to the HTML graphics pass.
+Do not apply both passes or use this path to override user-edited motion. The
+preview tool requires OpenCV, Pillow, NumPy, FFmpeg and the Studio detector assets.
+It writes a local direction.json and, only for nonempty plans, preview.mp4.
+Optional `--words words.json` maps clip cue indices to arrays of pairs containing
+the word onset in output seconds and its text, including punctuation. For example,
+`{"0": [[1.0,"We"],[1.15," saw"],[1.55," 25%"]]}`. Word times must reconstruct
+the complete cue and lie inside it. Recompile after changing plate, timing or draft.
+
+- `direct` rechecks the plan against current evidence. Its output is an in-memory
+  render description. The JSON is for inspection only and is never executed.
+- Explicit dates, durations, shares, numeric changes, counts and alternatives drive
+  different drawings. A count uses one mark per person, with independent layouts.
+  Do not compare the physical area of two different dot grids.
+- `scan_plate` uses frame differences and sampled YuNet detections. Stable single
+  faces can anchor a push during speech. Camera moves end at shot boundaries.
+  Declare existing burned captions in packaging to disable camera cropping.
+- `frame_at` is stateless. Both seeking and sequential rendering use the same
+  source frame and absolute time. Insets retain the complete source rectangle.
+
+This is a conservative rule-based prototype. There is no general visual reasoning,
+screen-content detection, speaker attribution or automatic verification of ASR.
+Scene detection is approximate. Embedded graphics can become too small and
+coarse or mistranscribed cues can suppress a drawing or change its meaning.
+Review source and output together. No new paid service or desktop switch is used.
+
+### Opt-in multimodal direction experiment
+
+Run `python -m scripts.preview_direction plate.mp4 draft.json style.json new_output_dir --vision`
+on a clean constant-frame-rate edit aligned to the draft. Use only material approved for
+the configured vision provider. This flag sends six sampled JPEGs and timed cue text
+to that provider and may incur charges. Omit it for local direction. Desktop export
+does not enable this experiment. A failed request or invalid response fails the preview.
+
+The model can abstain or propose up to two cue-bound moves. Local code renders
+convergence, branching, pulses, camera moves or an existing evidence-backed diagram.
+It checks shot boundaries and reserved intervals and can discard suggestions, e.g.
+a push without a stable focus. Face position alone cannot guarantee clearance of
+hands or props. Review the rendered frames before using a result.
+
+### Full-edit choreography
+
+Use `--compose` in place of `--vision` to request a single score for a cut up to
+600 seconds with 1–240 cues. It sends up to six JPEGs, timed cue text, shot times,
+face anchor coordinates and orientation to the configured vision provider. The
+optional `--lens-pass` permits another paid text-only request with the proposed
+concept, occupied intervals, speech and stable anchors when the first score
+contains no camera travel. Avoid it for burned captions. Use a model with enough
+output capacity for the full JSON score. No cloud requests are enabled by default.
+
+Each passage binds to a cue and contains polylines or filled polygons with
+time-varying origin, scale, angle, opacity and stroke reveal. Points use short-edge
+units around a normalized origin. The camera interpolates normalized anchors and
+bounded zoom. The renderer accepts no scripts, external assets or custom text.
+A local cut, reservation or unsafe lens move can veto the proposal. The person
+mask is evaluated on active frames. Seven sample frames per graphic passage
+check visible ink before rendering. This is a legibility heuristic and cannot
+assess semantic accuracy, fine gestures or overlap with arbitrary screen UI.
+
+Review the local direction.json and preview.mp4. Empty plans produce only the
+report. Scores include provider-written descriptions and should stay local.
+This CLI experiment does not modify Studio defaults or desktop exports.
+
+### Scene integration and proofing
+
+Add `--proof` to `--compose` to allow one additional vision review. For each retained
+passage (up to eight), the configured provider receives the intent, timing, material,
+peak zoom and one JPEG showing original and composited frames at three times.
+This may incur charges. No review request is sent for empty scores. Use authorized
+footage only. Keep direction.json local. It contains the pre-review score,
+provider comments and final score. Network and invalid-response errors fail the run.
+
+The score supports opaque flat artwork, projected light with spill, surface pigment
+and refractive glass. Depth offsets camera motion relative to the person. Stable
+windows permit zoom up to 1.23. Hard subtitles still veto camera travel. A reviewer
+may replace geometry within the existing passage, adjust gain, placement and travel
+or remove a graphic independently of the camera. Revised passages go through the
+local cut, reservation, focus and visibility checks again. Sparse proofs cannot
+establish temporal smoothness or guarantee that cropping preserves logos.
